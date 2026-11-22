@@ -12,6 +12,12 @@ const BASE_URL     = 'https://www.perplexity.ai';
 /** Maximum agentic tool-call iterations per user query. */
 const MAX_TOOL_LOOPS = 4;
 
+/**
+ * Autonomous mode gets more iterations — it is designed for multi-step,
+ * hands-off task execution (write files, run builds, git, etc.).
+ */
+const MAX_TOOL_LOOPS_AUTONOMOUS = 16;
+
 const INPUT_SELECTORS = [
   "[role='textbox']",
   'textarea#ask-input',
@@ -45,6 +51,39 @@ Rules:
 2. After emitting a <TOOL> tag, STOP — write nothing else until you receive the result.
 3. Once you have enough context, write your final answer as normal markdown WITHOUT any <TOOL> tags.
 4. If you don't need file context to answer the question, answer directly without using any tools.
+
+`;
+
+const PLATFORM_INFO =
+  `Platform: ${process.platform === 'win32' ? 'Windows' : process.platform}` +
+  `, cwd: ${process.cwd()}` +
+  (process.platform === 'win32'
+    ? ' — commands run through cmd.exe; prefer cross-platform or PowerShell idioms (' +
+      'e.g. "type" for reading files, "dir" for listings, or wrap in powershell -Command "...")'
+    : ' — commands run through /bin/sh');
+
+/** System preamble injected into the first message of a thread in autonomous mode. */
+const AUTONOMOUS_PREAMBLE = `\
+[System] AUTONOMOUS MODE — you have FULL command-line access to the user's machine.
+To use a tool, reply with an XML-style tag and STOP writing immediately after the closing tag:
+<TOOL>command here</TOOL>
+
+${PLATFORM_INFO}
+
+There is NO command whitelist. You may create and edit files, run builds, tests,
+git, npm, pip, docker, and chain commands with pipes (|), &&, or &.
+You get up to 2 minutes per command. Work step by step, one command per response.
+
+Examples:
+  <TOOL>git status</TOOL>
+  <TOOL>npm test</TOOL>
+  <TOOL>type package.json</TOOL>
+
+Rules:
+1. You may call at most ${MAX_TOOL_LOOPS_AUTONOMOUS} tools per question.
+2. After emitting a <TOOL> tag, STOP — write nothing else until you receive the result.
+3. Prefer minimal, surgical actions. Verify changes (re-read the file, run tests) before declaring success.
+4. Once the task is fully complete, write your final answer as normal markdown WITHOUT any <TOOL> tags.
 
 `;
 
@@ -138,13 +177,15 @@ export class PerplexityBrowser {
     this._interrupted = false;
 
     // ── 1. Build the augmented prompt ────────────────────────────────────────
-    // Preamble is only injected when agenticMode is explicitly requested.
-    // This prevents casual messages ("merhaba") from triggering irrelevant
-    // web searches caused by the [System] block in the prompt.
+    // Preamble is only injected when agenticMode/autonomousMode is explicitly
+    // requested. This prevents casual messages ("merhaba") from triggering
+    // irrelevant web searches caused by the [System] block in the prompt.
+    const autonomous = opts.autonomousMode === true; // autonomous implies agentic
+    const maxLoops   = autonomous ? MAX_TOOL_LOOPS_AUTONOMOUS : MAX_TOOL_LOOPS;
     let augmented = prompt;
-    if (opts.agenticMode) {
+    if (autonomous || opts.agenticMode) {
       if (!this._preambleInjected) {
-        augmented = AGENT_PREAMBLE + prompt;
+        augmented = (autonomous ? AUTONOMOUS_PREAMBLE : AGENT_PREAMBLE) + prompt;
         this._preambleInjected = true;
       }
     }
@@ -162,7 +203,7 @@ export class PerplexityBrowser {
     // ── 3. Agentic loop ──────────────────────────────────────────────────────
     let loopCount = 0;
 
-    while (loopCount < MAX_TOOL_LOOPS) {
+    while (loopCount < maxLoops) {
       await this._waitForDone(page);
 
       const response = await this._extractResponse(page);
@@ -178,10 +219,11 @@ export class PerplexityBrowser {
       const command = toolMatch[1].trim();
 
       // Notify the UI (so the spinner can show live status)
-      opts.onAgentLoop?.(loopCount, command);
+      opts.onAgentLoop?.(loopCount, command, maxLoops);
 
       // ── Execute the tool locally ─────────────────────────────────────────
-      const toolOutput = await executeTool(command);
+      // Autonomous mode lifts the command whitelist (write access, pipes).
+      const toolOutput = await executeTool(command, { autonomous });
 
       // ── Feed result back to Perplexity ───────────────────────────────────
       const feedback =

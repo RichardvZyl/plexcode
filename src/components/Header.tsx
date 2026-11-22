@@ -6,9 +6,11 @@ import type { Model, SearchMode } from '../types.js';
 interface Props {
   model: Model;
   mode: SearchMode | null;
+  agentic?: boolean;
+  autonomous?: boolean;
 }
 
-export function Header({ model, mode }: Props) {
+export function Header({ model, mode, agentic, autonomous }: Props) {
   const cols = process.stdout.columns || 80;
   const modeLabel = mode && mode.id !== 'default' ? mode.name : 'Search';
 
@@ -41,6 +43,17 @@ export function Header({ model, mode }: Props) {
       {/* Mode */}
       <Text color={theme.textMuted}>mode </Text>
       <Text color={theme.sky} bold>{modeLabel}</Text>
+
+      {(agentic || autonomous) && (
+        <>
+          <Text color={theme.bgAccent}>  │  </Text>
+          {autonomous ? (
+            <Text color={theme.error} bold>🤖 autonomous</Text>
+          ) : (
+            <Text color={theme.primary} bold>⚡ agent</Text>
+          )}
+        </>
+      )}
 
       <Box flexGrow={1} />
 
