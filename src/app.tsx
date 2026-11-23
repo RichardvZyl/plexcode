@@ -18,9 +18,11 @@ import { Spinner } from './components/Spinner.js';
 
 interface Props {
   initialPrompt?: string;
+  /** Start with autonomous mode enabled (CLI flag: --autonomous). */
+  initialAutonomous?: boolean;
 }
 
-export function App({ initialPrompt }: Props) {
+export function App({ initialPrompt, initialAutonomous }: Props) {
   const { exit } = useApp();
 
   const [screen, setScreen]           = useState<AppScreen>('loading');
@@ -32,6 +34,10 @@ export function App({ initialPrompt }: Props) {
   const [agentStatus, setAgentStatus] = useState<string | null>(null);
   /** When true, the shadow agentic loop is active (inject preamble + run tools). */
   const [isAgenticMode, setIsAgenticMode] = useState(false);
+  /** When true, autonomous mode is active — unrestricted tool commands. */
+  const [isAutonomousMode, setIsAutonomousMode] = useState<boolean>(
+    initialAutonomous ?? false,
+  );
 
   const savedModelId = config.get('defaultModel');
   const [currentModel, setCurrentModel] = useState<Model>(
@@ -130,6 +136,25 @@ export function App({ initialPrompt }: Props) {
         ]);
         return true;
       }
+      case '/autonomous': {
+        const next = !isAutonomousMode;
+        setIsAutonomousMode(next);
+        if (next) setIsAgenticMode(true); // autonomous implies the agentic loop
+        // Reset preamble flag so it re-injects on the next message of this thread
+        browser.current?.resetPreamble?.();
+        setMessages((m) => [
+          ...m,
+          {
+            id: crypto.randomUUID(),
+            role: 'assistant' as const,
+            content: next
+              ? '🤖 **Autonomous mode ON** — full command access: write files, run builds, git, pipes. I can modify this machine — use with care.\n`/autonomous` again to disable.'
+              : '○ **Autonomous mode OFF** — tools restricted to read-only commands again.',
+            timestamp: new Date(),
+          },
+        ]);
+        return true;
+      }
       case '/help': {
 
         const helpMsg: Message = {
@@ -141,6 +166,7 @@ export function App({ initialPrompt }: Props) {
             '`/mode`    — Change search mode (Deep Research, Create, etc.)',
             '`/model`   — Switch AI model (Sonar, GPT-5.4, Claude, etc.)',
             '`/agent`   — Toggle agentic mode (local file access via tools)',
+            '`/autonomous` — Toggle autonomous mode (unrestricted commands: write files, builds, git)',
             '`/new`     — Start a new conversation',
             '`/logout`  — Clear session and log out of Perplexity',
             '`/quit`    — Exit plexcode',
@@ -203,9 +229,10 @@ export function App({ initialPrompt }: Props) {
       const raw = await browser.current.ask(text, {
         model: modelName,
         mode: modeId,
-        agenticMode: isAgenticMode,
-        onAgentLoop: (iteration, command) => {
-          setAgentStatus(`⚡ Tool ${iteration}/4: ${command}`);
+        agenticMode: isAgenticMode || isAutonomousMode, // autonomous implies agentic
+        autonomousMode: isAutonomousMode,
+        onAgentLoop: (iteration, command, maxLoops) => {
+          setAgentStatus(`⚡ Tool ${iteration}/${maxLoops}: ${command}`);
         },
       });
 
@@ -287,7 +314,12 @@ export function App({ initialPrompt }: Props) {
 
   return (
     <Box flexDirection="column" height={process.stdout.rows}>
-      <Header model={currentModel} mode={currentMode} />
+      <Header
+        model={currentModel}
+        mode={currentMode}
+        agentic={isAgenticMode}
+        autonomous={isAutonomousMode}
+      />
 
       {mainContent()}
 

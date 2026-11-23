@@ -34,6 +34,7 @@ It works by driving Perplexity's web interface via Playwright in headless mode, 
 - **Full Perplexity access** — Deep Research, Model Council, Create, Learn modes
 - **Model switching** — Sonar, Claude Sonnet/Opus, GPT-5.4, Gemini, Nemotron
 - **Agentic mode** — AI reads local files via whitelisted shell tools (`/agent`)
+- **Autonomous mode** — AI runs ANY local command (writes, builds, git, pipes) via `/autonomous`
 - **Session persistence** — log in once, runs headless forever after
 - **Fast startup** — uses your existing Chrome installation to dodge bot detection
 - **Zero API cost** — your Perplexity Pro session, your data
@@ -70,6 +71,7 @@ plexcode "explain the CAP theorem in simple terms"
 | Command | Description |
 |---------|-------------|
 | `/agent` | Toggle agentic mode — AI can read your local files |
+| `/autonomous` | Toggle autonomous mode — AI can run ANY command (writes, builds, git) |
 | `/mode` | Switch search mode (Deep Research, Create, Learn…) |
 | `/model` | Switch AI model |
 | `/new` | Start a new conversation |
@@ -103,7 +105,37 @@ Type `/agent` to enable the **Shadow Agentic Loop** — PlexCode injects a hidde
 
 **Allowed commands:** `cat`, `ls`, `head`, `tail`, `grep`, `find`, `wc`, `pwd`, `file`, `tree`
 
-Shell injection, pipes, and write-capable commands are **blocked**.
+Shell injection, pipes, and write-capable commands are **blocked** — unless you enable autonomous mode.
+
+---
+
+## Autonomous Mode
+
+Type `/autonomous` to lift ALL tool restrictions for headless, hands-off execution. Beyond the
+read-only whitelist, the AI can now run **any command on your machine** — create and edit files,
+run builds and tests, use git/npm/pip/docker, and chain commands with pipes and `&&` — with up to
+**16 tool iterations** per question and a **2-minute** per-command timeout.
+
+```
+> /autonomous
+🤖 Autonomous mode ON — full command access: write files, run builds, git, pipes. I can modify this machine — use with care.
+
+> add a "test" script to package.json and run it
+  [⚡ Tool 1/16: type package.json]
+  [⚡ Tool 2/16: powershell -Command "...edit json..."]
+  [⚡ Tool 3/16: npm test]
+  → done, with a report of what changed
+```
+
+You can also start PlexCode directly in autonomous mode for scripted runs:
+
+```bash
+plexcode --autonomous "read package.json, add a test script, and install dependencies"
+```
+
+⚠️ **The AI can modify or delete anything your user account can access.** Only enable it for
+tasks you're comfortable delegating, and review what it reports doing. Type `/autonomous` again
+to switch back to the safe read-only tools.
 
 ---
 
@@ -124,7 +156,7 @@ Detect <TOOL> tag?                                             │
     └── No  → clean response → display in TUI
 ```
 
-PlexCode parses the Perplexity DOM response, intercepts `<TOOL>` XML tags emitted by the model, executes the command locally (up to 4 iterations), and feeds results back — all without any native function-calling API.
+PlexCode parses the Perplexity DOM response, intercepts `<TOOL>` XML tags emitted by the model, executes the command locally (up to 4 iterations — 16 in autonomous mode), and feeds results back — all without any native function-calling API.
 
 ---
 
