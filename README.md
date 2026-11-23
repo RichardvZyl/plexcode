@@ -52,11 +52,15 @@ npm install -g plexcode
 
 ### First run (browser login)
 
+Fully quit Google Chrome first, including background and tray processes (Chrome Settings → System → turn off "Continue running background apps when Google Chrome is closed" if needed). Then:
+
 ```bash
 plexcode
 ```
 
-A Chrome window opens. Log in to Perplexity, then press **Enter** in the terminal. Your session is saved — future runs are fully headless.
+PlexCode copies your normal Chrome profile into `~/.plexcode/chrome-profile` (it never changes your real Chrome profile — Chrome 136+ blocks automation of the default profile directory) and opens a headed Chrome window on perplexity.ai. If you are already signed in, press **Enter** in the terminal. Your session is saved to `~/.plexcode/session.json` — future runs are fully headless and do not need the real profile.
+
+Optional environment variables: `PLEXCODE_CHROME_USER_DATA_DIR` (default: `%LOCALAPPDATA%\Google\Chrome\User Data`), `PLEXCODE_CHROME_PROFILE` (default: `Default`). If the copied profile cannot be opened, start Chrome yourself with `--remote-debugging-port=9222` and `--user-data-dir` pointing at `~/.plexcode/chrome-profile` (not the default User Data directory), then set `PLEXCODE_CDP_URL=http://127.0.0.1:9222`.
 
 ### One-shot prompt
 

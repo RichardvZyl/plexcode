@@ -4,6 +4,11 @@ import fs from 'fs';
 import { chromium, type Browser, type BrowserContext, type Page, type ElementHandle } from 'playwright';
 import type { AskOptions } from '../types.js';
 import { executeTool } from './toolExecutor.js';
+import {
+  chromeProfileName,
+  PLEX_CHROME_USER_DATA_DIR,
+  syncChromeProfileCopy,
+} from './chromeProfile.js';
 
 const PLEX_DIR    = path.join(os.homedir(), '.plexcode');
 const SESSION_FILE = path.join(PLEX_DIR, 'session.json');
@@ -108,6 +113,15 @@ export class PerplexityBrowser {
     fs.mkdirSync(PLEX_DIR, { recursive: true });
     const runHeadless = headless ?? this.hasSession();
 
+    // Visible first-time / re-login: use a copy of the user's real Chrome
+    // profile. Chrome 136+ ignores remote debugging on the default User Data
+    // directory (https://developer.chrome.com/blog/remote-debugging-port),
+    // so we never launch against that directory.
+    if (!runHeadless) {
+      await this.startLoginBrowser();
+      return;
+    }
+
     const launchOpts = {
       headless: runHeadless,
       args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-blink-features=AutomationControlled'],
@@ -134,6 +148,54 @@ export class PerplexityBrowser {
 
     this.context = await this.browser.newContext(ctxOpts);
     this.page    = await this.context.newPage();
+    await this.page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
+    await this.page.waitForTimeout(2000);
+  }
+
+  /**
+   * Open a headed Chrome window that carries the user's existing Perplexity
+   * login (and passkeys, when the OS still offers them). The real profile is
+   * only copied, never modified. After the user presses Enter, saveSession()
+   * writes storageState to ~/.plexcode/session.json so later headless runs
+   * do not need the real profile.
+   */
+  private async startLoginBrowser(): Promise<void> {
+    const cdpUrl = process.env.PLEXCODE_CDP_URL?.trim();
+    if (cdpUrl) {
+      this.browser = await chromium.connectOverCDP(cdpUrl);
+      this.context = this.browser.contexts()[0] ?? await this.browser.newContext();
+      this.page = this.context.pages()[0] ?? await this.context.newPage();
+      await this.page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
+      await this.page.waitForTimeout(2000);
+      return;
+    }
+
+    const { userDataDir, profile } = syncChromeProfileCopy();
+    try {
+      this.context = await chromium.launchPersistentContext(userDataDir, {
+        channel: 'chrome',
+        headless: false,
+        viewport: { width: 1280, height: 900 },
+        args: [
+          `--profile-directory=${profile}`,
+          '--no-sandbox',
+          '--disable-dev-shm-usage',
+          '--disable-blink-features=AutomationControlled',
+        ],
+      });
+    } catch (err) {
+      const why = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `Could not open the copied Chrome profile. Fully quit Chrome and try again. ` +
+          `Or start Chrome yourself with a non-default --user-data-dir (Chrome 136+ ` +
+          `ignores --remote-debugging-port on the default profile), then set ` +
+          `PLEXCODE_CDP_URL=http://127.0.0.1:9222. Example: ` +
+          `chrome.exe --remote-debugging-port=9222 --user-data-dir="${PLEX_CHROME_USER_DATA_DIR}" --profile-directory=${chromeProfileName()}. ` +
+          `Detail: ${why}`,
+      );
+    }
+    this.browser = this.context.browser();
+    this.page = this.context.pages()[0] ?? await this.context.newPage();
     await this.page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
     await this.page.waitForTimeout(2000);
   }
@@ -240,8 +302,13 @@ export class PerplexityBrowser {
   async stop(): Promise<void> {
     try {
       if (this.context) await this.context.storageState({ path: SESSION_FILE });
-      if (this.browser) await this.browser.close();
+      // Persistent-context login closes the browser when the context closes.
+      if (this.context) await this.context.close();
+      else if (this.browser) await this.browser.close();
     } catch { /* ignore */ }
+    this.context = null;
+    this.browser = null;
+    this.page = null;
   }
 
   // ── Private ────────────────────────────────────────────────────────────────
