@@ -4,6 +4,11 @@ import fs from 'fs';
 import { chromium, type Browser, type BrowserContext, type Page, type ElementHandle } from 'playwright';
 import type { AskOptions } from '../types.js';
 import { executeTool } from './toolExecutor.js';
+import {
+  chromeProfileName,
+  PLEX_CHROME_USER_DATA_DIR,
+  syncChromeProfileCopy,
+} from './chromeProfile.js';
 
 const PLEX_DIR    = path.join(os.homedir(), '.plexcode');
 const SESSION_FILE = path.join(PLEX_DIR, 'session.json');
@@ -11,6 +16,12 @@ const BASE_URL     = 'https://www.perplexity.ai';
 
 /** Maximum agentic tool-call iterations per user query. */
 const MAX_TOOL_LOOPS = 4;
+
+/**
+ * Autonomous mode gets more iterations — it is designed for multi-step,
+ * hands-off task execution (write files, run builds, git, etc.).
+ */
+const MAX_TOOL_LOOPS_AUTONOMOUS = 16;
 
 const INPUT_SELECTORS = [
   "[role='textbox']",
@@ -48,6 +59,39 @@ Rules:
 
 `;
 
+const PLATFORM_INFO =
+  `Platform: ${process.platform === 'win32' ? 'Windows' : process.platform}` +
+  `, cwd: ${process.cwd()}` +
+  (process.platform === 'win32'
+    ? ' — commands run through cmd.exe; prefer cross-platform or PowerShell idioms (' +
+      'e.g. "type" for reading files, "dir" for listings, or wrap in powershell -Command "...")'
+    : ' — commands run through /bin/sh');
+
+/** System preamble injected into the first message of a thread in autonomous mode. */
+const AUTONOMOUS_PREAMBLE = `\
+[System] AUTONOMOUS MODE — you have FULL command-line access to the user's machine.
+To use a tool, reply with an XML-style tag and STOP writing immediately after the closing tag:
+<TOOL>command here</TOOL>
+
+${PLATFORM_INFO}
+
+There is NO command whitelist. You may create and edit files, run builds, tests,
+git, npm, pip, docker, and chain commands with pipes (|), &&, or &.
+You get up to 2 minutes per command. Work step by step, one command per response.
+
+Examples:
+  <TOOL>git status</TOOL>
+  <TOOL>npm test</TOOL>
+  <TOOL>type package.json</TOOL>
+
+Rules:
+1. You may call at most ${MAX_TOOL_LOOPS_AUTONOMOUS} tools per question.
+2. After emitting a <TOOL> tag, STOP — write nothing else until you receive the result.
+3. Prefer minimal, surgical actions. Verify changes (re-read the file, run tests) before declaring success.
+4. Once the task is fully complete, write your final answer as normal markdown WITHOUT any <TOOL> tags.
+
+`;
+
 /** Strip any residual <TOOL>...</TOOL> blocks from the final response. */
 function cleanResponse(text: string): string {
   return text.replace(/<TOOL>[\s\S]*?<\/TOOL>/gi, '').trim();
@@ -68,6 +112,15 @@ export class PerplexityBrowser {
   async start(headless?: boolean): Promise<void> {
     fs.mkdirSync(PLEX_DIR, { recursive: true });
     const runHeadless = headless ?? this.hasSession();
+
+    // Visible first-time / re-login: use a copy of the user's real Chrome
+    // profile. Chrome 136+ ignores remote debugging on the default User Data
+    // directory (https://developer.chrome.com/blog/remote-debugging-port),
+    // so we never launch against that directory.
+    if (!runHeadless) {
+      await this.startLoginBrowser();
+      return;
+    }
 
     const launchOpts = {
       headless: runHeadless,
@@ -95,6 +148,54 @@ export class PerplexityBrowser {
 
     this.context = await this.browser.newContext(ctxOpts);
     this.page    = await this.context.newPage();
+    await this.page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
+    await this.page.waitForTimeout(2000);
+  }
+
+  /**
+   * Open a headed Chrome window that carries the user's existing Perplexity
+   * login (and passkeys, when the OS still offers them). The real profile is
+   * only copied, never modified. After the user presses Enter, saveSession()
+   * writes storageState to ~/.plexcode/session.json so later headless runs
+   * do not need the real profile.
+   */
+  private async startLoginBrowser(): Promise<void> {
+    const cdpUrl = process.env.PLEXCODE_CDP_URL?.trim();
+    if (cdpUrl) {
+      this.browser = await chromium.connectOverCDP(cdpUrl);
+      this.context = this.browser.contexts()[0] ?? await this.browser.newContext();
+      this.page = this.context.pages()[0] ?? await this.context.newPage();
+      await this.page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
+      await this.page.waitForTimeout(2000);
+      return;
+    }
+
+    const { userDataDir, profile } = syncChromeProfileCopy();
+    try {
+      this.context = await chromium.launchPersistentContext(userDataDir, {
+        channel: 'chrome',
+        headless: false,
+        viewport: { width: 1280, height: 900 },
+        args: [
+          `--profile-directory=${profile}`,
+          '--no-sandbox',
+          '--disable-dev-shm-usage',
+          '--disable-blink-features=AutomationControlled',
+        ],
+      });
+    } catch (err) {
+      const why = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `Could not open the copied Chrome profile. Fully quit Chrome and try again. ` +
+          `Or start Chrome yourself with a non-default --user-data-dir (Chrome 136+ ` +
+          `ignores --remote-debugging-port on the default profile), then set ` +
+          `PLEXCODE_CDP_URL=http://127.0.0.1:9222. Example: ` +
+          `chrome.exe --remote-debugging-port=9222 --user-data-dir="${PLEX_CHROME_USER_DATA_DIR}" --profile-directory=${chromeProfileName()}. ` +
+          `Detail: ${why}`,
+      );
+    }
+    this.browser = this.context.browser();
+    this.page = this.context.pages()[0] ?? await this.context.newPage();
     await this.page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
     await this.page.waitForTimeout(2000);
   }
@@ -138,13 +239,15 @@ export class PerplexityBrowser {
     this._interrupted = false;
 
     // ── 1. Build the augmented prompt ────────────────────────────────────────
-    // Preamble is only injected when agenticMode is explicitly requested.
-    // This prevents casual messages ("merhaba") from triggering irrelevant
-    // web searches caused by the [System] block in the prompt.
+    // Preamble is only injected when agenticMode/autonomousMode is explicitly
+    // requested. This prevents casual messages ("merhaba") from triggering
+    // irrelevant web searches caused by the [System] block in the prompt.
+    const autonomous = opts.autonomousMode === true; // autonomous implies agentic
+    const maxLoops   = autonomous ? MAX_TOOL_LOOPS_AUTONOMOUS : MAX_TOOL_LOOPS;
     let augmented = prompt;
-    if (opts.agenticMode) {
+    if (autonomous || opts.agenticMode) {
       if (!this._preambleInjected) {
-        augmented = AGENT_PREAMBLE + prompt;
+        augmented = (autonomous ? AUTONOMOUS_PREAMBLE : AGENT_PREAMBLE) + prompt;
         this._preambleInjected = true;
       }
     }
@@ -162,7 +265,7 @@ export class PerplexityBrowser {
     // ── 3. Agentic loop ──────────────────────────────────────────────────────
     let loopCount = 0;
 
-    while (loopCount < MAX_TOOL_LOOPS) {
+    while (loopCount < maxLoops) {
       await this._waitForDone(page);
 
       const response = await this._extractResponse(page);
@@ -178,10 +281,11 @@ export class PerplexityBrowser {
       const command = toolMatch[1].trim();
 
       // Notify the UI (so the spinner can show live status)
-      opts.onAgentLoop?.(loopCount, command);
+      opts.onAgentLoop?.(loopCount, command, maxLoops);
 
       // ── Execute the tool locally ─────────────────────────────────────────
-      const toolOutput = await executeTool(command);
+      // Autonomous mode lifts the command whitelist (write access, pipes).
+      const toolOutput = await executeTool(command, { autonomous });
 
       // ── Feed result back to Perplexity ───────────────────────────────────
       const feedback =
@@ -198,8 +302,13 @@ export class PerplexityBrowser {
   async stop(): Promise<void> {
     try {
       if (this.context) await this.context.storageState({ path: SESSION_FILE });
-      if (this.browser) await this.browser.close();
+      // Persistent-context login closes the browser when the context closes.
+      if (this.context) await this.context.close();
+      else if (this.browser) await this.browser.close();
     } catch { /* ignore */ }
+    this.context = null;
+    this.browser = null;
+    this.page = null;
   }
 
   // ── Private ────────────────────────────────────────────────────────────────

@@ -35,11 +35,18 @@ export interface AskOptions {
    */
   agenticMode?: boolean;
   /**
-   * Called each time the agentic loop executes a tool autonomously.
-   * @param iteration  1-based loop count (max 4)
-   * @param command    The shell command being run
+   * Autonomous mode (/autonomous): implies the agentic loop, but with an
+   * unrestricted executor (any command — including writes, pipes, and
+   * chaining) and more tool iterations. Built for headless execution.
    */
-  onAgentLoop?: (iteration: number, command: string) => void;
+  autonomousMode?: boolean;
+  /**
+   * Called each time the agentic loop executes a tool autonomously.
+   * @param iteration  1-based loop count
+   * @param command    The shell command being run
+   * @param maxLoops   Maximum tool calls allowed for this query
+   */
+  onAgentLoop?: (iteration: number, command: string, maxLoops: number) => void;
 }
 
 export type Overlay = 'model' | 'mode' | null;

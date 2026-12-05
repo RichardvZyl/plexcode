@@ -3,7 +3,7 @@ import { render } from 'ink';
 import { Command } from 'commander';
 import { App } from './app.js';
 
-const pkg = { version: '0.1.0' };
+const pkg = { version: '0.2.0' };
 
 const program = new Command();
 
@@ -14,10 +14,14 @@ program
   .argument('[prompt]', 'Optional prompt to send immediately on launch')
   .option('-m, --model <model>', 'Model to use (sonar, gpt-5.4, claude-sonnet-4.6, ...)')
   .option('--mode <mode>', 'Search mode (default, deep-research, create, learn, model-council)')
-  .action((prompt?: string) => {
-    const { waitUntilExit } = render(<App initialPrompt={prompt} />, {
-      exitOnCtrlC: false, // we handle Ctrl+C ourselves
-    });
+  .option('-a, --autonomous', 'Start in autonomous mode — unrestricted tool commands (write files, runs builds, git) for headless execution')
+  .action((prompt?: string, options: { autonomous?: boolean } = {}) => {
+    const { waitUntilExit } = render(
+      <App initialPrompt={prompt} initialAutonomous={options.autonomous === true} />,
+      {
+        exitOnCtrlC: false, // we handle Ctrl+C ourselves
+      },
+    );
     void waitUntilExit();
   });
 

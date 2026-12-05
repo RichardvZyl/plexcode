@@ -29,7 +29,7 @@ export function LoginScreen({ onDone }: Props) {
         <Text color={theme.textMuted}>{'─'.repeat(34)}</Text>
         <Text color={theme.textDim}>
           {'\n'}A browser window has opened so you can{'\n'}
-          log in to your Perplexity account.{'\n'}
+          log in to your Perplexity account (if you are already signed in, you can skip ahead).{'\n'}
         </Text>
         <Text color={theme.textMuted}>
           1. Complete login in the browser{'\n'}
